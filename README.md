@@ -35,6 +35,15 @@ Aplikasi desktop TrackSum untuk mencari rute dan estimasi tarif transportasi umu
 
 Untuk pengujian cepat lewat ID simpul, kamu bisa memakai daftar titik yang ada di `data/bandung_routes.json` (contohnya `alun_alun` dan `ledeng`), atau langsung pilih lokasi lewat peta dan kolom pencarian.
 
+## Struktur UI
+
+UI dipisahkan dari logika aplikasi di `app/main.py` ke modul-modul dalam `app/ui/`:
+
+- `theme.py` menyimpan palet warna.
+- `widgets.py` berisi komponen tampilan yang dapat digunakan ulang, seperti kartu rute dan tombol.
+- `map_view.py` menangani peta, layer rute, dan pemilihan lokasi di peta.
+- `__init__.py` mengekspor komponen yang digunakan oleh aplikasi.
+
 ## Struktur Data Multimoda
 
 Setiap segmen (`edge`) di dalam `routes` mendukung empat jenis moda (`mode`), yaitu `angkot`, `damri`, `kereta`, dan `jalan_kaki`, lengkap dengan pengaturan `fare_model`, `minutes`, serta `fare_rupiah`.
