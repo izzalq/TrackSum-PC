@@ -43,10 +43,25 @@ static double haversine_km(double lat1, double lon1, double lat2, double lon2) {
     return earth_km * 2.0 * atan2(sqrt(a), sqrt(max(0.0, 1.0 - a)));
 }
 
+static int count_transfers(const Label& label) {
+    int transfers = 0;
+    string prev;
+    for (const Edge* edge : label.edges) {
+        if (!prev.empty() && edge->route_id != prev) ++transfers;
+        prev = edge->route_id;
+    }
+    return transfers;
+}
+
 static bool pareto_dominates(const Label& a, const Label& b) {
     if (a.last_route_id != b.last_route_id) return false;
-    return a.cost_minutes <= b.cost_minutes && a.cost_fare <= b.cost_fare
-        && (a.cost_minutes < b.cost_minutes || a.cost_fare < b.cost_fare);
+    if (a.cost_minutes > b.cost_minutes + 1e-9 || a.cost_fare > b.cost_fare + 1e-9) {
+        return false;
+    }
+    if (a.cost_minutes < b.cost_minutes - 1e-9 || a.cost_fare < b.cost_fare - 1e-9) {
+        return true;
+    }
+    return count_transfers(a) <= count_transfers(b) && a.edges.size() <= b.edges.size();
 }
 
 static double edge_fare(const Edge& edge, const string& last_route_id) {
@@ -57,7 +72,6 @@ static double edge_fare(const Edge& edge, const string& last_route_id) {
 static double edge_wait_minutes(
     const Edge& edge, const string& last_route_id, int departure_hhmm,
     double elapsed_minutes) {
-    if (edge.route_id == last_route_id) return 0.0;
     const double departure_minutes =
         departure_hhmm / 100 * 60 + departure_hhmm % 100;
     const double current_time = departure_minutes + elapsed_minutes;
@@ -71,6 +85,7 @@ static double edge_wait_minutes(
         }
         return next_departure - current_time;
     }
+    if (edge.route_id == last_route_id) return 0.0;
     if (edge.headway_minutes > 0) return edge.headway_minutes / 2.0;
     return 0.0;
 }
@@ -129,6 +144,9 @@ static vector<Label> pareto_labels(
         }
 
         for (const Edge& edge : graph.adjacency[u]) {
+            if (find(label.nodes.begin(), label.nodes.end(), edge.to) != label.nodes.end()) {
+                continue;
+            }
             double minutes = edge_travel_minutes(
                 edge, graph, u, departure_hhmm, label.last_route_id,
                 label.cost_minutes);
@@ -170,39 +188,6 @@ static vector<Label> pareto_labels(
     return all_goal;
 }
 
-static vector<Label> simple_paths(
-    const Graph& graph, int start, int goal, int departure_hhmm) {
-    vector<Label> paths;
-    vector<bool> visited(graph.stops.size(), false);
-    Label initial{start, 0.0, 0.0, "", {start}, {}};
-    visited[start] = true;
-
-    auto visit = [&](auto&& self, const Label& label) -> void {
-        if (paths.size() >= 50000) return;
-        if (label.stop == goal) {
-            paths.push_back(label);
-            return;
-        }
-
-        for (const Edge& edge : graph.adjacency[label.stop]) {
-            if (visited[edge.to]) continue;
-            double minutes = edge_travel_minutes(
-                edge, graph, label.stop, departure_hhmm, label.last_route_id,
-                label.cost_minutes);
-            double fare = edge_fare(edge, label.last_route_id);
-            Label next{edge.to, label.cost_minutes + minutes,
-                label.cost_fare + fare, edge.route_id, label.nodes, label.edges};
-            next.nodes.push_back(edge.to);
-            next.edges.push_back(&edge);
-            visited[edge.to] = true;
-            self(self, next);
-            visited[edge.to] = false;
-        }
-    };
-    visit(visit, initial);
-    return paths;
-}
-
 static string format_time(int hhmm, int minutes) {
     int total = hhmm / 100 * 60 + hhmm % 100 + minutes;
     total = (total % 1440 + 1440) % 1440;
@@ -219,23 +204,45 @@ string find_routes_json(const Graph& graph, const string& start_id,
         return "{\"error\":\"Titik awal atau tujuan tidak ditemukan\",\"routes\":[]}";
     }
 
-    vector<Label> routes =
+    vector<Label> raw_routes =
         pareto_labels(graph, start_it->second, goal_it->second, departure_hhmm);
-    vector<Label> alternatives =
-        simple_paths(graph, start_it->second, goal_it->second, departure_hhmm);
-    set<PathKey> known_paths;
-    for (const Label& route : routes) known_paths.insert(path_key(route));
-    for (const Label& candidate : alternatives) {
-        if (known_paths.insert(path_key(candidate)).second) routes.push_back(candidate);
-    }
-    sort(routes.begin(), routes.end(), [](const Label& a, const Label& b) {
-        if (a.cost_minutes != b.cost_minutes) return a.cost_minutes < b.cost_minutes;
-        return a.cost_fare > b.cost_fare;
+    sort(raw_routes.begin(), raw_routes.end(), [](const Label& a, const Label& b) {
+        int da = static_cast<int>(ceil(a.cost_minutes));
+        int db = static_cast<int>(ceil(b.cost_minutes));
+        if (da != db) return da < db;
+        int fa = static_cast<int>(round(a.cost_fare));
+        int fb = static_cast<int>(round(b.cost_fare));
+        if (fa != fb) return fa < fb;
+        int ta = count_transfers(a);
+        int tb = count_transfers(b);
+        if (ta != tb) return ta < tb;
+        if (a.edges.size() != b.edges.size()) return a.edges.size() < b.edges.size();
+        return a.cost_minutes < b.cost_minutes;
     });
+
     set<PathKey> selected_path_keys;
-    routes.erase(remove_if(routes.begin(), routes.end(), [&selected_path_keys](const Label& route) {
+    raw_routes.erase(remove_if(raw_routes.begin(), raw_routes.end(), [&selected_path_keys](const Label& route) {
         return !selected_path_keys.insert(path_key(route)).second;
-    }), routes.end());
+    }), raw_routes.end());
+
+    // Keep only non-strictly-dominated Pareto-optimal routes in displayed (duration, fare).
+    vector<Label> routes;
+    for (const Label& candidate : raw_routes) {
+        int dur_c = static_cast<int>(ceil(candidate.cost_minutes));
+        int fare_c = static_cast<int>(round(candidate.cost_fare));
+        bool strictly_dominated = false;
+        for (const Label& other : raw_routes) {
+            int dur_o = static_cast<int>(ceil(other.cost_minutes));
+            int fare_o = static_cast<int>(round(other.cost_fare));
+            if (dur_o <= dur_c && fare_o <= fare_c && (dur_o < dur_c || fare_o < fare_c)) {
+                strictly_dominated = true;
+                break;
+            }
+        }
+        if (!strictly_dominated) {
+            routes.push_back(candidate);
+        }
+    }
 
     vector<Label> selected;
     auto add_best = [&selected, &routes](auto score) {
@@ -259,10 +266,41 @@ string find_routes_json(const Graph& graph, const string& start_id,
         if (best) selected.push_back(*best);
     };
 
-    add_best([](const Label& route) { return route.cost_minutes; });
-    add_best([](const Label& route) { return route.cost_minutes + route.cost_fare / 250.0; });
-    add_best([](const Label& route) { return route.cost_fare + route.cost_minutes * 20.0; });
-    add_best([](const Label& route) { return route.cost_fare + route.cost_minutes * 0.01; });
+    add_best([](const Label& route) {
+        return route.cost_minutes + route.cost_fare * 1e-6 + count_transfers(route) * 1e-4;
+    });
+    add_best([](const Label& route) {
+        return route.cost_minutes + route.cost_fare / 250.0 + count_transfers(route) * 0.5;
+    });
+    add_best([](const Label& route) {
+        return route.cost_fare + route.cost_minutes * 20.0 + count_transfers(route) * 50.0;
+    });
+    add_best([](const Label& route) {
+        return route.cost_fare + route.cost_minutes * 0.01 + count_transfers(route) * 0.5;
+    });
+
+    sort(selected.begin(), selected.end(), [](const Label& a, const Label& b) {
+        int da = static_cast<int>(ceil(a.cost_minutes));
+        int db = static_cast<int>(ceil(b.cost_minutes));
+        if (da != db) return da < db;
+        int fa = static_cast<int>(round(a.cost_fare));
+        int fb = static_cast<int>(round(b.cost_fare));
+        if (fa != fb) return fa < fb;
+        return count_transfers(a) < count_transfers(b);
+    });
+
+    int min_duration = numeric_limits<int>::max();
+    int max_duration = 0;
+    int min_fare = numeric_limits<int>::max();
+    int max_fare = 0;
+    for (const Label& r : selected) {
+        int d = static_cast<int>(ceil(r.cost_minutes));
+        int f = static_cast<int>(round(r.cost_fare));
+        min_duration = min(min_duration, d);
+        max_duration = max(max_duration, d);
+        min_fare = min(min_fare, f);
+        max_fare = max(max_fare, f);
+    }
 
     ostringstream out;
     out << "{\"routes\":[";
@@ -274,11 +312,21 @@ string find_routes_json(const Graph& graph, const string& start_id,
             for (const Edge* edge : route.edges) fare += static_cast<int>(edge->fare_rupiah);
         }
 
+        string label_name;
+        if (selected.size() == 1) {
+            label_name = "Rute Terbaik";
+        } else if (i == 0) {
+            label_name = (fare == max_fare && max_fare > min_fare) ? "Paling Cepat / Mahal" : "Paling Cepat";
+        } else if (i + 1 == selected.size()) {
+            label_name = (duration == max_duration && max_duration > min_duration) ? "Paling Murah / Lambat" : "Paling Murah";
+        } else {
+            label_name = (i == 1) ? "Cepat & Seimbang" : "Hemat & Santai";
+        }
+
         if (i > 0) out << ",";
         out << "{";
         out << "\"id\":\"route-" << i + 1 << "\",";
-        out << "\"name\":\"" << json_escape(i == 0 ? "Paling Cepat / Mahal" :
-            i == 1 ? "Lumayan Cepat" : i == 2 ? "Hemat & Santai" : "Paling Murah / Lambat") << "\",";
+        out << "\"name\":\"" << json_escape(label_name) << "\",";
         out << "\"duration_minutes\":" << duration << ",";
         out << "\"departure\":\"" << format_time(departure_hhmm, 0) << "\",";
         out << "\"arrival\":\"" << format_time(departure_hhmm, duration) << "\",";
@@ -292,6 +340,7 @@ string find_routes_json(const Graph& graph, const string& start_id,
         }
         out << "],\"steps\":[";
         double elapsed = 0.0;
+        int prev_end_min = 0;
         string last_route_id;
         size_t e = 0;
         while (e < route.edges.size()) {
@@ -299,7 +348,6 @@ string find_routes_json(const Graph& graph, const string& start_id,
             const Edge* first_edge = route.edges[e];
             const string segment_route_id = first_edge->route_id;
             const double segment_elapsed_start = elapsed;
-            double segment_duration = 0.0;
             double segment_wait = 0.0;
             double segment_fare = 0.0;
 
@@ -311,14 +359,18 @@ string find_routes_json(const Graph& graph, const string& start_id,
                 const double edge_duration = edge_travel_minutes(
                     *edge, graph, route.nodes[e], departure_hhmm,
                     last_route_id, elapsed);
-                segment_wait += wait;
-                segment_duration += edge_duration;
+                if (edge->route_id != last_route_id) {
+                    segment_wait += wait;
+                }
                 segment_fare += edge_fare(*edge, last_route_id);
                 elapsed += edge_duration;
                 last_route_id = edge->route_id;
                 ++e;
             }
 
+            const int step_end_min = static_cast<int>(ceil(elapsed));
+            const int step_duration = max(0, step_end_min - prev_end_min);
+            const int step_wait = min(step_duration, max(0, static_cast<int>(ceil(segment_elapsed_start + segment_wait)) - prev_end_min));
             const string from_stop = graph.stops[route.nodes[segment_start]].name;
             const string to_stop = graph.stops[route.nodes[e]].name;
             if (segment_start > 0) out << ",";
@@ -334,15 +386,14 @@ string find_routes_json(const Graph& graph, const string& start_id,
                 << "\"from_stop\":\"" << json_escape(from_stop) << "\","
                 << "\"to_stop\":\"" << json_escape(to_stop) << "\","
                 << "\"fare_rupiah\":" << static_cast<int>(round(segment_fare)) << ","
-                << "\"wait_minutes\":" << static_cast<int>(ceil(segment_wait)) << ","
-                << "\"duration_minutes\":"
-                << static_cast<int>(ceil(segment_duration)) << ","
+                << "\"wait_minutes\":" << step_wait << ","
+                << "\"duration_minutes\":" << step_duration << ","
                 << "\"departure\":\""
-                << format_time(departure_hhmm, static_cast<int>(
-                    ceil(segment_elapsed_start + segment_wait))) << "\","
+                << format_time(departure_hhmm, prev_end_min + step_wait) << "\","
                 << "\"arrival\":\""
-                << format_time(departure_hhmm, static_cast<int>(ceil(elapsed)))
+                << format_time(departure_hhmm, step_end_min)
                 << "\"}";
+            prev_end_min = step_end_min;
         }
         out << "]";
         out << "}";

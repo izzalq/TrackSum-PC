@@ -74,7 +74,7 @@ class TrackActionButton(Button):
         self.shape.radius = [self.radius]
 
 
-def _hex_color(value, fallback):
+def hex_color(value, fallback):
     if isinstance(value, str) and len(value) == 7 and value.startswith("#"):
         try:
             return tuple(
@@ -107,7 +107,7 @@ class RouteStepRow(BoxLayout):
             **kwargs,
         )
         mode = step.get("mode", "angkot")
-        color = _hex_color(step.get("color_hex"), fallback_color)
+        color = hex_color(step.get("color_hex"), fallback_color)
         icon_text, mode_text = self.MODE_LABELS.get(
             mode, (mode[:1].upper(), mode.upper())
         )
@@ -148,11 +148,11 @@ class RouteStepRow(BoxLayout):
         route_name = step.get("route_name", "")
         route_title = route_name
         if route_code and route_code != route_name:
-            route_title = "{} · {}".format(route_code, route_name)
+            route_title = "{} - {}".format(route_code, route_name)
         from_stop = step.get("from_stop") or step.get("from", "Titik awal")
         to_stop = step.get("to_stop") or step.get("to", "Titik tujuan")
         self.detail_label = Label(
-            text="{}\nNaik di {} -> Turun di {} · {} mnt".format(
+            text="{}\nNaik di {} -> Turun di {} - {} mnt".format(
                 route_title,
                 from_stop,
                 to_stop,
@@ -296,7 +296,7 @@ class RouteOptionCard(ButtonBehavior, Surface):
             text = mode_label if mode_label == "Jalan Kaki" else (
                 "{} {}".format(mode_label, route_code) if route_code else mode_label
             )
-            badge_color = _hex_color(
+            badge_color = hex_color(
                 badge.get("color_hex"), self.route_color
             )
             pill = Surface(

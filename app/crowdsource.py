@@ -25,7 +25,16 @@ def extract_exif_metadata(photo_path):
             raise ValueError("Foto tidak memiliki metadata EXIF.")
 
         exif = {ExifTags.TAGS.get(key, key): value for key, value in exif_data.items()}
-        gps = exif.get("GPSInfo")
+        gps_pointer = exif.get("GPSInfo")
+        if isinstance(gps_pointer, dict):
+            gps = gps_pointer
+        elif gps_pointer is not None:
+            try:
+                gps = exif_data.get_ifd(ExifTags.IFD.GPSInfo)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                gps = {}
+        else:
+            gps = {}
         timestamp = exif.get("DateTimeOriginal") or exif.get("DateTime")
 
         if not isinstance(gps, dict):
@@ -38,9 +47,20 @@ def extract_exif_metadata(photo_path):
         lon_values = gps_tags.get("GPSLongitude")
         if not all((lat_ref, lon_ref, lat_values, lon_values)):
             raise ValueError("Foto wajib memiliki koordinat GPS di EXIF.")
+        lat_ref = str(lat_ref).upper()
+        lon_ref = str(lon_ref).upper()
+        if lat_ref not in {"N", "S"} or lon_ref not in {"E", "W"}:
+            raise ValueError("Arah koordinat GPS EXIF tidak valid.")
 
         def coordinate(values):
-            degrees, minutes, seconds = [_rational_to_float(v) for v in values]
+            try:
+                if len(values) != 3:
+                    raise ValueError
+                degrees, minutes, seconds = [
+                    _rational_to_float(value) for value in values
+                ]
+            except (IndexError, TypeError, ValueError, ZeroDivisionError) as exc:
+                raise ValueError("Koordinat GPS EXIF tidak valid.") from exc
             return degrees + minutes / 60.0 + seconds / 3600.0
 
         latitude = coordinate(lat_values)
@@ -49,8 +69,10 @@ def extract_exif_metadata(photo_path):
             latitude *= -1
         if lon_ref == "W":
             longitude *= -1
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            raise ValueError("Koordinat GPS EXIF di luar rentang valid.")
 
-    if not timestamp:
+    if not isinstance(timestamp, str) or not timestamp:
         raise ValueError("Foto wajib memiliki timestamp pengambilan.")
     try:
         datetime.strptime(timestamp, "%Y:%m:%d %H:%M:%S")

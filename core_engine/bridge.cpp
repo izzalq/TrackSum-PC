@@ -84,21 +84,36 @@ static bool load_graph(const char* path, Graph& graph) {
 
     size_t stops_section = json.find("\"stops\"");
     size_t routes_section = json.find("\"routes\"", stops_section);
-    unordered_map<string, pair<string, string>> route_catalog;
+    struct CatalogEntry {
+        string route_code;
+        string route_name;
+        string color_hex;
+        string mode;
+        string operator_name;
+        string fare_model;
+    };
+    unordered_map<string, CatalogEntry> route_catalog;
     size_t catalog_section = json.find("\"route_catalog\"");
     if (catalog_section != string::npos) {
         size_t catalog_end = json.find(']', catalog_section);
         size_t catalog_item = json.find('{', catalog_section);
         while (catalog_item != string::npos && catalog_item < catalog_end) {
             size_t item_end = json.find('}', catalog_item);
+            if (item_end == string::npos || item_end >= catalog_end) break;
             string route_id = get_string(json, catalog_item, item_end, "route_id");
             if (!route_id.empty()) {
                 string route_code = get_string(json, catalog_item, item_end, "route_code");
+                string route_name = get_string(json, catalog_item, item_end, "route_name");
                 string color_hex = get_string(json, catalog_item, item_end, "color_hex");
                 if (color_hex.empty()) {
                     color_hex = get_string(json, catalog_item, item_end, "route_color");
                 }
-                route_catalog[route_id] = {route_code, color_hex};
+                string mode = get_string(json, catalog_item, item_end, "mode");
+                string operator_name = get_string(json, catalog_item, item_end, "operator");
+                string fare_model = get_string(json, catalog_item, item_end, "fare_model");
+                route_catalog[route_id] = {
+                    route_code, route_name, color_hex, mode, operator_name, fare_model
+                };
             }
             catalog_item = json.find('{', item_end + 1);
         }
@@ -145,17 +160,21 @@ static bool load_graph(const char* path, Graph& graph) {
                 get_integer_array(json, p, end, "departure_minutes");
             vector<int> reverse_departures =
                 get_integer_array(json, p, end, "reverse_departure_minutes");
+            auto catalog_entry = route_catalog.find(route_id);
+            if (catalog_entry != route_catalog.end()) {
+                if (route_code.empty()) route_code = catalog_entry->second.route_code;
+                if (route_name.empty()) route_name = catalog_entry->second.route_name;
+                if (color_hex.empty()) color_hex = catalog_entry->second.color_hex;
+                if (mode.empty()) mode = catalog_entry->second.mode;
+                if (operator_name.empty()) operator_name = catalog_entry->second.operator_name;
+                if (fare_model.empty()) fare_model = catalog_entry->second.fare_model;
+            }
             if (mode.empty()) {
                 mode = route_id.compare(0, 6, "DAMRI-") == 0 ? "damri" : "angkot";
             }
             if (operator_name.empty()) operator_name = mode;
             if (fare_model.empty()) {
                 fare_model = mode == "angkot" ? "distance_tiered" : "flat";
-            }
-            auto catalog_entry = route_catalog.find(route_id);
-            if (catalog_entry != route_catalog.end()) {
-                if (route_code.empty()) route_code = catalog_entry->second.first;
-                if (color_hex.empty()) color_hex = catalog_entry->second.second;
             }
             if (route_code.empty()) route_code = route_id;
             if (color_hex.empty()) {
@@ -184,8 +203,17 @@ static bool load_graph(const char* path, Graph& graph) {
     }
 
     size_t bidirectional = json.find("\"bidirectional\"");
-    if (bidirectional != string::npos
-        && json.find("true", bidirectional) < json.find('}', bidirectional)) {
+    bool is_bidirectional = false;
+    if (bidirectional != string::npos) {
+        size_t colon = json.find(':', bidirectional + 15);
+        if (colon != string::npos) {
+            size_t val = json.find_first_not_of(" \t\r\n", colon + 1);
+            if (val != string::npos && json.compare(val, 4, "true") == 0) {
+                is_bidirectional = true;
+            }
+        }
+    }
+    if (is_bidirectional) {
         auto copy = graph.adjacency;
         for (int u = 0; u < static_cast<int>(graph.stops.size()); ++u) {
             for (const Edge& edge : copy[u]) {

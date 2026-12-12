@@ -47,6 +47,7 @@ from ui import (
     TrackActionButton,
     RouteOptionCard,
     RouteMap,
+    hex_color,
     paint_background,
 )
 
@@ -143,7 +144,7 @@ class TrackSumApp(MDApp if HAS_MD else App):
         swap_row = BoxLayout(size_hint_y=None, height=dp(30))
         swap_row.add_widget(Widget())
         swap = Button(
-            text="↕  Tukar arah",
+            text="Tukar arah",
             size_hint=(None, 1),
             width=dp(124),
             color=PALETTE["primary"],
@@ -295,7 +296,7 @@ class TrackSumApp(MDApp if HAS_MD else App):
         popup = Popup(
             title="Pilih titik " + ("awal" if pin == "A" else "tujuan"),
             content=content,
-            size_hint=(0.05, 0.05),
+            size_hint=(0.62, 0.34),
             opacity=0,
         )
 
@@ -304,9 +305,9 @@ class TrackSumApp(MDApp if HAS_MD else App):
             Clock.schedule_once(lambda _dt: action(), 0.12)
 
         actions = (
-            ("◎  Gunakan Lokasi Saya", lambda: self.request_current_location(pin)),
-            ("⌕  Cari Nama Tempat / POI", lambda: self.open_place_search(pin)),
-            ("⌖  Pilih Titik di Peta", lambda: self.enter_pin_drop(pin)),
+            ("Gunakan Lokasi Saya", lambda: self.request_current_location(pin)),
+            ("Cari Nama Tempat / POI", lambda: self.open_place_search(pin)),
+            ("Pilih Titik di Peta", lambda: self.enter_pin_drop(pin)),
         )
         for title, action in actions:
             button = TrackActionButton(
@@ -318,12 +319,7 @@ class TrackSumApp(MDApp if HAS_MD else App):
             button.bind(on_release=lambda *_args, callback=action: choose(callback))
             content.add_widget(button)
         popup.open()
-        Animation(
-            size_hint=(0.62, 0.34),
-            opacity=1,
-            duration=0.2,
-            t="out_quad",
-        ).start(popup)
+        Animation(opacity=1, duration=0.2, t="out_quad").start(popup)
 
     def _set_location(self, pin, place):
         if pin == "A":
@@ -387,7 +383,7 @@ class TrackSumApp(MDApp if HAS_MD else App):
         popup = Popup(
             title="Cari lokasi " + ("awal" if pin == "A" else "tujuan"),
             content=content,
-            size_hint=(0.05, 0.05),
+            size_hint=(0.66, 0.72),
             opacity=0,
         )
         search_state = {"generation": 0, "event": None}
@@ -404,7 +400,7 @@ class TrackSumApp(MDApp if HAS_MD else App):
                 status.text = "Tidak ada hasil. Coba nama tempat lain."
             for place in places:
                 item = Button(
-                    text="{}  ·  {}".format(
+                    text="{}  -  {}".format(
                         place.name,
                         "Lokal" if place.source == "local" else "OpenStreetMap",
                     ),
@@ -466,12 +462,7 @@ class TrackSumApp(MDApp if HAS_MD else App):
         search.bind(text=on_query)
         populate(self.location_service.local_stops[:8])
         popup.open()
-        Animation(
-            size_hint=(0.66, 0.72),
-            opacity=1,
-            duration=0.2,
-            t="out_quad",
-        ).start(popup)
+        Animation(opacity=1, duration=0.2, t="out_quad").start(popup)
 
     def enter_pin_drop(self, pin):
         self.pin_mode = pin
@@ -523,7 +514,11 @@ class TrackSumApp(MDApp if HAS_MD else App):
         generation = self._pin_generation
         self._pin_place_name = None
         self._pin_geocoded_coordinates = None
-        self.map_panel.show_pin_status("Mencari nama jalan...", lat, lon)
+        self.map_panel.show_pin_status(
+            "Klik kanan peta untuk memilih titik - mencari nama jalan...",
+            lat,
+            lon,
+        )
         if self._pin_reverse_event is not None:
             self._pin_reverse_event.cancel()
         self._pin_reverse_event = Clock.schedule_once(
@@ -531,6 +526,12 @@ class TrackSumApp(MDApp if HAS_MD else App):
         )
 
     def _submit_pin_reverse(self, lat, lon, generation):
+        if self.location_service is None:
+            self._pin_place_name = None
+            self.map_panel.show_pin_status(
+                "Nama tempat tidak tersedia", lat, lon
+            )
+            return
         future = self.executor.submit(
             self.location_service.reverse_geocode, lat, lon
         )
@@ -557,7 +558,17 @@ class TrackSumApp(MDApp if HAS_MD else App):
 
     def confirm_pin_drop(self):
         pin = self.pin_mode
+        if pin not in ("A", "B"):
+            return
         lat, lon = self.map_panel.center_coordinates()
+        if not (
+            math.isfinite(lat)
+            and math.isfinite(lon)
+            and -90 <= lat <= 90
+            and -180 <= lon <= 180
+        ):
+            self.route_status.text = "Koordinat titik peta tidak valid."
+            return
         is_current_name = (
             self._pin_geocoded_coordinates is not None
             and abs(self._pin_geocoded_coordinates[0] - lat) < 1e-5
@@ -763,7 +774,7 @@ class TrackSumApp(MDApp if HAS_MD else App):
             "kereta": (0.84, 0.11, 0.14),
             "jalan_kaki": (0.40, 0.44, 0.49),
         }.get(mode, PALETTE["green"][:3])
-        return _hex_color(value, fallback)[:3]
+        return hex_color(value, fallback)[:3]
 
     def route_segments(self, route):
         stops_by_name = {stop["name"]: stop for stop in self.stops}
@@ -951,6 +962,300 @@ class TrackSumApp(MDApp if HAS_MD else App):
         )
         return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(value)))
 
+    @staticmethod
+    def _project_to_segment(point, start, end):
+        mean_lat = math.radians((start["lat"] + end["lat"]) / 2)
+        meters_per_degree = 6371000.0 * math.pi / 180.0
+        x_scale = meters_per_degree * math.cos(mean_lat)
+        start_xy = (start["lon"] * x_scale, start["lat"] * meters_per_degree)
+        end_xy = (end["lon"] * x_scale, end["lat"] * meters_per_degree)
+        point_xy = (point["lon"] * x_scale, point["lat"] * meters_per_degree)
+        dx = end_xy[0] - start_xy[0]
+        dy = end_xy[1] - start_xy[1]
+        length_squared = dx * dx + dy * dy
+        if length_squared == 0:
+            fraction = 0.0
+        else:
+            fraction = max(
+                0.0,
+                min(
+                    1.0,
+                    ((point_xy[0] - start_xy[0]) * dx
+                     + (point_xy[1] - start_xy[1]) * dy)
+                    / length_squared,
+                ),
+            )
+        projected = {
+            "lat": start["lat"] + (end["lat"] - start["lat"]) * fraction,
+            "lon": start["lon"] + (end["lon"] - start["lon"]) * fraction,
+        }
+        return projected, fraction
+
+    def _boarding_candidates(self, place):
+        point = {"lat": place.lat, "lon": place.lon}
+        nearest_stop_distance = min(
+            self._distance_km(point, stop) for stop in self.stops
+        )
+        if nearest_stop_distance <= 0.02:
+            return []
+        max_boarding_distance_km = min(1.0, nearest_stop_distance)
+
+        catalog = {
+            item["route_id"]: item
+            for item in self.route_data.get("route_catalog", [])
+        }
+        matches = []
+        seen_edges = set()
+        for edge in self.route_data.get("routes", []):
+            route_id = edge.get("route_id", "")
+            metadata = catalog.get(route_id, {})
+            mode = edge.get(
+                "mode",
+                metadata.get(
+                    "mode", self.route_data.get("default_mode", "angkot")
+                ),
+            )
+            if mode not in ("angkot", "damri", "kereta"):
+                continue
+            geometry_key = "{}>{}".format(edge.get("from"), edge.get("to"))
+            has_geometry = (
+                len(edge.get("waypoints", [])) >= 2
+                or bool(edge.get("geometry_ref"))
+                or geometry_key in self.route_data.get(
+                    "detailed_geometries", {}
+                )
+            )
+            if not has_geometry:
+                continue
+            start_stop = self._stop_by_id(edge.get("from", ""))
+            end_stop = self._stop_by_id(edge.get("to", ""))
+            if start_stop is None or end_stop is None:
+                continue
+            identity = (route_id, start_stop["id"], end_stop["id"])
+            if identity in seen_edges:
+                continue
+            seen_edges.add(identity)
+
+            coordinates = self._edge_coordinates(edge)
+            if len(coordinates) < 3:
+                continue
+            lengths = [
+                self._distance_km(first, second)
+                for first, second in zip(coordinates, coordinates[1:])
+            ]
+            total_length = sum(lengths)
+            if total_length <= 1e-6:
+                continue
+
+            travelled = 0.0
+            closest = None
+            for segment_index, (first, second) in enumerate(
+                zip(coordinates, coordinates[1:])
+            ):
+                projected, segment_fraction = self._project_to_segment(
+                    point, first, second
+                )
+                distance = self._distance_km(point, projected)
+                if closest is None or distance < closest["distance_km"]:
+                    along = travelled + lengths[segment_index] * segment_fraction
+                    closest = {
+                        "distance_km": distance,
+                        "fraction": along / total_length,
+                        "segment_index": segment_index,
+                        "projected": projected,
+                    }
+                travelled += lengths[segment_index]
+            if closest is None:
+                continue
+
+            matches.append({
+                "distance_km": closest["distance_km"],
+                "fraction": closest["fraction"],
+                "segment_index": closest["segment_index"],
+                "projected": closest["projected"],
+                "coordinates": coordinates,
+                "edge": edge,
+                "start_stop": start_stop,
+                "end_stop": end_stop,
+                "mode": mode,
+                "metadata": metadata,
+            })
+
+        matches.sort(key=lambda item: item["distance_km"])
+        if (
+            not matches
+            or matches[0]["distance_km"] > max_boarding_distance_km
+        ):
+            return []
+
+        candidates = []
+        nearest_distance = matches[0]["distance_km"]
+        candidate_distance_limit = min(
+            max_boarding_distance_km, nearest_distance + 0.03
+        )
+        for match in matches:
+            if match["distance_km"] > candidate_distance_limit:
+                break
+
+            edge = match["edge"]
+            points = match["coordinates"]
+            segment_index = match["segment_index"]
+            projected = match["projected"]
+            for toward_start in (True, False):
+                fraction = match["fraction"] if toward_start else (
+                    1.0 - match["fraction"]
+                )
+                if fraction <= 0.001:
+                    continue
+                if toward_start:
+                    endpoint = match["start_stop"]
+                    partial_coordinates = [projected] + list(
+                        reversed(points[:segment_index + 1])
+                    )
+                else:
+                    endpoint = match["end_stop"]
+                    partial_coordinates = [projected] + points[
+                        segment_index + 1:
+                    ]
+
+                route_length = sum(
+                    self._distance_km(first, second)
+                    for first, second in zip(points, points[1:])
+                )
+                route_minutes = float(edge.get("minutes", 0))
+                route_minutes += route_length * 0.15
+                ride_minutes = int(math.ceil(route_minutes * fraction))
+                access_walk_minutes = (
+                    int(math.ceil(match["distance_km"] * 12))
+                    if match["distance_km"] > 0.02 else 0
+                )
+                headway = int(edge.get(
+                    "headway_minutes",
+                    match["metadata"].get("headway_minutes", 0),
+                ))
+                wait_minutes = int(math.ceil(headway / 2.0)) if headway > 0 else 0
+                fare_model = edge.get(
+                    "fare_model",
+                    match["metadata"].get("fare_model", "distance_tiered"),
+                )
+                edge_fare = int(edge.get(
+                    "fare_rupiah",
+                    match["metadata"].get("fare_rupiah", 0),
+                ))
+                color_hex = (
+                    edge.get("color_hex")
+                    or edge.get("route_color")
+                    or match["metadata"].get("route_color")
+                    or match["metadata"].get("color_hex")
+                    or "#4CAF50"
+                )
+                candidates.append({
+                    "route_id": edge["route_id"],
+                    "route_code": (
+                        edge.get("route_code")
+                        or match["metadata"].get("route_code")
+                        or edge["route_id"]
+                    ),
+                    "route_name": edge.get(
+                        "route_name",
+                        match["metadata"].get("route_name", edge["route_id"]),
+                    ),
+                    "color_hex": color_hex,
+                    "mode": match["mode"],
+                    "fare_model": fare_model,
+                    "fare_rupiah": edge_fare,
+                    "fraction": fraction,
+                    "distance_km": match["distance_km"],
+                    "endpoint": endpoint,
+                    "ride_minutes": max(1, ride_minutes) if fraction > 0 else 0,
+                    "wait_minutes": wait_minutes,
+                    "access_walk_minutes": access_walk_minutes,
+                    "duration_minutes": (
+                        access_walk_minutes + max(1, ride_minutes) + wait_minutes
+                    ),
+                    "coordinates": partial_coordinates,
+                    "from_stop": place.name,
+                    "to_stop": endpoint["name"],
+                    "origin": point,
+                    "projected": projected,
+                })
+        return candidates
+
+    def _add_boarding_step(self, route, candidate, departure):
+        route = dict(route)
+        steps = list(route.get("steps", []))
+        continues_same_flat_route = (
+            candidate["fare_model"] == "flat"
+            and bool(steps)
+            and steps[0].get("route_id") == candidate["route_id"]
+        )
+        if candidate["fare_model"] == "flat":
+            fare = 0 if continues_same_flat_route else candidate["fare_rupiah"]
+        else:
+            fare = int(round(candidate["fare_rupiah"] * candidate["fraction"]))
+            if candidate["fare_rupiah"] and candidate["fraction"] > 0:
+                fare = max(1, fare)
+
+        start_minutes = self._minute_of_day(departure)
+        walk_minutes = candidate["access_walk_minutes"]
+        boarding_minutes = start_minutes + walk_minutes
+        arrival_minutes = boarding_minutes + candidate["ride_minutes"] + candidate[
+            "wait_minutes"
+        ]
+        boarding_step = {
+            "route_id": candidate["route_id"],
+            "route_code": candidate["route_code"],
+            "route_name": candidate["route_name"],
+            "color_hex": candidate["color_hex"],
+            "mode": candidate["mode"],
+            "fare_model": candidate["fare_model"],
+            "from": candidate["from_stop"],
+            "to": candidate["to_stop"],
+            "from_stop": candidate["from_stop"],
+            "to_stop": candidate["to_stop"],
+            "fare_rupiah": fare,
+            "wait_minutes": candidate["wait_minutes"],
+            "duration_minutes": (
+                candidate["ride_minutes"] + candidate["wait_minutes"]
+            ),
+            "departure": self._format_minute_of_day(boarding_minutes),
+            "arrival": self._format_minute_of_day(arrival_minutes),
+            "coordinates": candidate["coordinates"],
+        }
+        route_steps = [boarding_step] + steps
+        if walk_minutes:
+            route_steps.insert(0, {
+                "route_id": "WALK-BOARDING",
+                "route_code": "WALK",
+                "route_name": "Jalan kaki ke trayek angkot",
+                "color_hex": "#707070",
+                "mode": "jalan_kaki",
+                "from": candidate["from_stop"],
+                "to": "Titik naik " + candidate["route_code"],
+                "from_stop": candidate["from_stop"],
+                "to_stop": "Titik naik " + candidate["route_code"],
+                "fare_rupiah": 0,
+                "wait_minutes": 0,
+                "duration_minutes": walk_minutes,
+                "departure": self._format_minute_of_day(start_minutes),
+                "arrival": self._format_minute_of_day(boarding_minutes),
+                "coordinates": [
+                    candidate["origin"],
+                    candidate["projected"],
+                ],
+            })
+        route["steps"] = route_steps
+        route["fare_rupiah"] = route.get("fare_rupiah", 0) + fare
+        route["duration_minutes"] = (
+            route.get("duration_minutes", 0) + candidate["duration_minutes"]
+        )
+        route["origin_route_walk_minutes"] = walk_minutes
+        route["departure"] = self._format_minute_of_day(start_minutes)
+        route["arrival"] = self._format_minute_of_day(
+            start_minutes + route["duration_minutes"]
+        )
+        return route
+
     def _resolve_place(self, place):
         if place.source == "local":
             exact = self._stop_by_id(place.id)
@@ -1051,9 +1356,18 @@ class TrackSumApp(MDApp if HAS_MD else App):
         try:
             departure = self.get_text(self.time_field)
             start_minutes = self._minute_of_day(departure)
-            origin_stop, origin_distance, origin_walk = self._resolve_place(
-                self.start_place
+            fallback_origin_stop, fallback_origin_distance, fallback_origin_walk = (
+                self._resolve_place(self.start_place)
             )
+            boarding_candidates = self._boarding_candidates(self.start_place)
+            if boarding_candidates:
+                origin_stop = boarding_candidates[0]["endpoint"]
+                origin_distance = boarding_candidates[0]["distance_km"]
+                origin_walk = 0
+            else:
+                origin_stop = fallback_origin_stop
+                origin_distance = fallback_origin_distance
+                origin_walk = fallback_origin_walk
             destination_stop, destination_distance, destination_walk = (
                 self._resolve_place(self.goal_place)
             )
@@ -1061,17 +1375,75 @@ class TrackSumApp(MDApp if HAS_MD else App):
             self.route_status.text = str(exc)
             return
 
-        network_departure = self._format_minute_of_day(
-            start_minutes + origin_walk
-        )
+        network_departure = self._format_minute_of_day(start_minutes + origin_walk)
         self.route_status.text = "Mencari rute transit..."
 
         def find_routes():
             with self._engine_lock:
-                return self.engine.find_routes(
-                    origin_stop["id"],
-                    destination_stop["id"],
-                    network_departure,
+                if not boarding_candidates:
+                    return self.engine.find_routes(
+                        origin_stop["id"],
+                        destination_stop["id"],
+                        network_departure,
+                    ), False, origin_stop, origin_distance, origin_walk
+
+                matched_routes = []
+                query_cache = {}
+                for candidate in boarding_candidates:
+                    candidate_departure = self._format_minute_of_day(
+                        start_minutes + candidate["duration_minutes"]
+                    )
+                    query = (
+                        candidate["endpoint"]["id"],
+                        candidate_departure,
+                    )
+                    if query not in query_cache:
+                        query_cache[query] = self.engine.find_routes(
+                            candidate["endpoint"]["id"],
+                            destination_stop["id"],
+                            candidate_departure,
+                        )
+                    for route in query_cache[query]:
+                        matched_routes.append(self._add_boarding_step(
+                            route, candidate, departure
+                        ))
+
+                unique_routes = []
+                seen = set()
+                for route in matched_routes:
+                    signature = tuple(
+                        (
+                            step.get("route_id"),
+                            step.get("from_stop") or step.get("from"),
+                            step.get("to_stop") or step.get("to"),
+                        )
+                        for step in route.get("steps", [])
+                    )
+                    if signature not in seen:
+                        seen.add(signature)
+                        unique_routes.append(route)
+                if unique_routes:
+                    return (
+                        unique_routes,
+                        True,
+                        origin_stop,
+                        origin_distance,
+                        origin_walk,
+                    )
+
+                fallback_departure = self._format_minute_of_day(
+                    start_minutes + fallback_origin_walk
+                )
+                return (
+                    self.engine.find_routes(
+                        fallback_origin_stop["id"],
+                        destination_stop["id"],
+                        fallback_departure,
+                    ),
+                    False,
+                    fallback_origin_stop,
+                    fallback_origin_distance,
+                    fallback_origin_walk,
                 )
 
         future = self.executor.submit(find_routes)
@@ -1081,14 +1453,20 @@ class TrackSumApp(MDApp if HAS_MD else App):
                 if generation != self._route_generation:
                     return
                 try:
-                    routes = done.result()
+                    (
+                        routes,
+                        used_onboard_start,
+                        resolved_origin_stop,
+                        resolved_origin_distance,
+                        resolved_origin_walk,
+                    ) = done.result()
                     routes = self._add_access_steps(
                         routes,
                         self.start_place,
                         self.goal_place,
-                        origin_stop,
+                        resolved_origin_stop,
                         destination_stop,
-                        origin_walk,
+                        resolved_origin_walk,
                         destination_walk,
                         departure,
                     )
@@ -1104,10 +1482,35 @@ class TrackSumApp(MDApp if HAS_MD else App):
                     self.route_status.text = "Tidak ada rute transit yang tersedia."
                     self.map_panel.clear_route()
                     return
-                if origin_distance > 0.02 or destination_distance > 0.02:
+                if used_onboard_start:
+                    walk_minutes = routes[0].get(
+                        "origin_route_walk_minutes", 0
+                    )
+                    self.route_status.text = (
+                        "Jalan kaki sekitar {} mnt ke trayek, lalu naik dari "
+                        "posisi terdekat. Waktu tempuh dihitung dari sana."
+                        .format(walk_minutes)
+                        if walk_minutes else
+                        "Titik awal cocok dengan trayek angkot terdekat; "
+                        "waktu tempuh dihitung dari posisi naik."
+                    )
+                    if destination_distance > 0.02:
+                        self.route_status.text += (
+                            " Jalan kaki ke tujuan sekitar {} mnt."
+                            .format(destination_walk)
+                        )
+                elif (
+                    resolved_origin_distance > 0.02
+                    or destination_distance > 0.02
+                ):
                     self.route_status.text = (
                         "Akses menggunakan halte terdekat; jalan kaki sekitar {} + {} mnt."
-                        .format(origin_walk, destination_walk)
+                        .format(resolved_origin_walk, destination_walk)
+                    )
+                elif used_onboard_start:
+                    self.route_status.text = (
+                        "Titik awal cocok dengan trayek angkot terdekat; "
+                        "waktu tempuh dihitung dari posisi naik."
                     )
                 else:
                     self.route_status.text = "Rute diperbarui otomatis."

@@ -2,18 +2,21 @@ from kivy.animation import Animation
 from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.properties import NumericProperty
+from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.label import Label
 from kivy.uix.stencilview import StencilView
 from kivy.uix.widget import Widget
 from kivy.core.window import Keyboard, Window
 from kivy.event import EventDispatcher
-from kivy.graphics import Color, Line, Rectangle
+from kivy.graphics import Color, Ellipse, Line, Rectangle, Triangle
 
 from .theme import PALETTE
 from .widgets import Surface, TrackActionButton
 
 try:
-    from kivy_garden.mapview import MapLayer, MapMarker, MapView
+    from kivy_garden.mapview import MapLayer, MapView
+    from kivy_garden.mapview.source import MapSource
     HAS_MAPVIEW = True
 except ImportError:
     MapLayer = Widget
@@ -60,6 +63,54 @@ class RoutePolylineLayer(MapLayer):
                     )
                 else:
                     Line(points=points, width=dp(4), joint="round", cap="round")
+
+
+class LocationMarkerLayer(MapLayer):
+    MARKER_COLORS = (
+        (0.10, 0.61, 0.37, 1),
+        (0.82, 0.16, 0.18, 1),
+    )
+
+    def __init__(self, locations, **kwargs):
+        super().__init__(**kwargs)
+        self.locations = locations
+
+    def reposition(self):
+        map_view = self.parent
+        if map_view is None:
+            return
+        self.canvas.clear()
+        radius = dp(12)
+        with self.canvas:
+            for index, location in enumerate(self.locations):
+                x, y = map_view.get_window_xy_from(
+                    location["lat"], location["lon"], map_view.zoom
+                )
+                color = self.MARKER_COLORS[index % len(self.MARKER_COLORS)]
+                point = (x, y)
+                circle_pos = (x - radius, y + dp(4))
+                triangle_points = (
+                    x, y,
+                    x - dp(8), y + dp(12),
+                    x + dp(8), y + dp(12),
+                )
+
+                Color(0, 0, 0, 0.22)
+                Triangle(points=[
+                    x + dp(1), y + dp(1),
+                    x - dp(7), y + dp(13),
+                    x + dp(9), y + dp(13),
+                ])
+                Ellipse(pos=(circle_pos[0] + dp(1), circle_pos[1] + dp(1)),
+                        size=(radius * 2, radius * 2))
+                Color(*color)
+                Triangle(points=triangle_points)
+                Ellipse(pos=circle_pos, size=(radius * 2, radius * 2))
+                Color(1, 1, 1, 1)
+                Ellipse(
+                    pos=(point[0] - dp(4), point[1] + dp(12)),
+                    size=(dp(8), dp(8)),
+                )
 
 
 class CenterCrosshair(Widget):
@@ -162,6 +213,7 @@ class RouteMap(StencilView):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.markers = []
+        self.marker_layer = None
         self.route_layer = None
         self.pin_overlay = None
         self.pin_center_callback = None
@@ -172,6 +224,13 @@ class RouteMap(StencilView):
         if HAS_MAPVIEW:
             self.map = MapView(
                 lat=-6.9175, lon=107.6191, zoom=12,
+                map_source=MapSource(
+                    url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+                    cache_key="tracksum-osm-https",
+                    min_zoom=0,
+                    max_zoom=19,
+                    attribution=MapSource.attribution_osm,
+                ),
                 double_tap_zoom=True,
                 size_hint=(None, None),
                 pos=self.pos,
@@ -224,6 +283,20 @@ class RouteMap(StencilView):
 
     def on_touch_down(self, touch):
         if (
+            self.pin_overlay is not None
+            and HAS_MAPVIEW
+            and "button" in touch.profile
+            and touch.button == "right"
+            and self.map.collide_point(*touch.pos)
+        ):
+            if self.pin_card.collide_point(*touch.pos):
+                return True
+            map_x, map_y = self.map.to_widget(*touch.pos)
+            coordinate = self.map.get_latlon_at(map_x, map_y)
+            self.center_on(coordinate.lat, coordinate.lon)
+            Clock.schedule_once(self._notify_map_center, 0)
+            return True
+        if (
             HAS_MAPVIEW
             and self._pressed_ctrl_keys
             and "button" in touch.profile
@@ -259,9 +332,11 @@ class RouteMap(StencilView):
     def clear_markers(self):
         if not HAS_MAPVIEW:
             self.map.set_locations([])
+            self.markers.clear()
             return
-        for marker in self.markers:
-            self.map.remove_marker(marker)
+        if self.marker_layer is not None:
+            self.map.remove_layer(self.marker_layer)
+            self.marker_layer = None
         self.markers.clear()
 
     def show_locations(self, start, goal):
@@ -269,10 +344,10 @@ class RouteMap(StencilView):
             self.map.set_locations([start, goal])
             return
         self.clear_markers()
-        for stop in (start, goal):
-            marker = MapMarker(lat=stop["lat"], lon=stop["lon"])
-            self.markers.append(marker)
-            self.map.add_marker(marker)
+        self.markers.extend((start, goal))
+        self.marker_layer = LocationMarkerLayer(self.markers)
+        self.map.add_layer(self.marker_layer, mode="window")
+        self.marker_layer.reposition()
 
     def show_route(self, polyline, color, segments=None):
         if not HAS_MAPVIEW:
@@ -285,6 +360,10 @@ class RouteMap(StencilView):
         self.route_layer = RoutePolylineLayer(polyline, color, segments)
         self.map.add_layer(self.route_layer, mode="window")
         self.route_layer.reposition()
+        if self.marker_layer is not None:
+            self.map.remove_layer(self.marker_layer)
+            self.map.add_layer(self.marker_layer, mode="window")
+            self.marker_layer.reposition()
         self.focus_route(polyline)
 
     def clear_route(self):
@@ -307,7 +386,12 @@ class RouteMap(StencilView):
     def begin_pin_drop(self, on_confirm, on_cancel, on_center_change):
         self.cancel_pin_drop()
         self.pin_center_callback = on_center_change
-        self.pin_overlay = FloatLayout()
+        self.pin_overlay = FloatLayout(
+            size_hint=(None, None),
+            pos=self.pos,
+            size=self.size,
+        )
+        self.bind(pos=self._sync_pin_overlay, size=self._sync_pin_overlay)
         crosshair = CenterCrosshair(
             size_hint=(None, None),
             size=(dp(42), dp(42)),
@@ -325,8 +409,9 @@ class RouteMap(StencilView):
             background_color=PALETTE["surface"],
             border_color=PALETTE["line"],
         )
+        self.pin_card = card
         self.pin_name_label = Label(
-            text="Mengambil nama jalan...",
+            text="Klik kanan peta atau geser ke titik yang diinginkan",
             color=PALETTE["ink"],
             bold=True,
             halign="left",
@@ -368,10 +453,17 @@ class RouteMap(StencilView):
             self.map.bind(lat=self._notify_map_center, lon=self._notify_map_center)
         self._notify_map_center()
 
+    def _sync_pin_overlay(self, *_):
+        if self.pin_overlay is not None:
+            self.pin_overlay.pos = self.pos
+            self.pin_overlay.size = self.size
+
     def cancel_pin_drop(self):
         if self.pin_overlay is not None:
+            self.unbind(pos=self._sync_pin_overlay, size=self._sync_pin_overlay)
             self.remove_widget(self.pin_overlay)
             self.pin_overlay = None
+            self.pin_card = None
         if HAS_MAPVIEW and self.pin_center_callback is not None:
             self.map.unbind(lat=self._notify_map_center, lon=self._notify_map_center)
         self.pin_center_callback = None
