@@ -59,3 +59,7 @@ Setiap segmen (`edge`) di dalam `routes` mendukung empat jenis moda (`mode`), ya
 Modul `app/location_service.py` menggabungkan pencarian halte dari database lokal dengan pencarian tempat online lewat Nominatim (dibatasi di area Bandung Raya), sekaligus menangani *reverse geocoding* saat pengguna menggeser pin di peta.
 
 Agar tetap aman dari pemblokiran server Nominatim, setiap permintaan pencarian online diberi jeda minimal 1 detik dan menyertakan identitas `User-Agent` aplikasi. Untuk fitur "Lokasi Saat Ini", aplikasi akan mencoba membaca GPS perangkat lewat Plyer terlebih dahulu; jika tidak tersedia (misalnya di PC/laptop), sistem otomatis beralih ke IP geolocation yang hasilnya bersifat perkiraan—dan data ini hanya dikirim keluar saat fitur tersebut benar-benar diklik pengguna.
+
+## Cara Kerja Aplikasi
+
+Mulai dengan Aplikasi yang dimana akan meminta lokasi User, lalu User diminta untuk mencapai tujuan yang user ingin, setelah menentukan tujuan. Akan di tunjukkan transport umum jenis apa, jalur Transportnya, serta uang yang perlu di siapkan.
